@@ -1,7 +1,12 @@
 import type { WePayError } from './errors.js';
 
-/** ประเภทบริการที่ wePAY รองรับ (หัวข้อ 2 และ 3) */
-export type WePayServiceType = 'billpay' | 'mtopup' | 'cashcard';
+/**
+ * ประเภทบริการที่ wePAY รองรับ (หัวข้อ 2 และ 3)
+ *
+ * หมายเหตุ: ตารางพารามิเตอร์ใน PDF ฉบับ 27 ส.ค. 2569 ระบุ `mtopup`, `cashcard`, `gtopup`
+ * แต่ยังคงมีตัวอย่าง `billpay` (หน้า 7) และหมวด `billpay` ใน `comp_export.php?json`
+ */
+export type WePayServiceType = 'billpay' | 'mtopup' | 'cashcard' | 'gtopup';
 
 /** รหัสบริการ (`pay_to_company`) ตัวอย่างที่ปรากฏในเอกสาร PDF ต้นฉบับ */
 export type WePayKnownCompanyCode =
@@ -19,7 +24,7 @@ export type WePayCompanyCode = WePayKnownCompanyCode | (string & {});
 /** รหัสสถานะผลการทำรายการใน Payment Callback (2 = สำเร็จ, 4 = ล้มเหลว) */
 export type WePayPaymentStatus = 2 | 4;
 
-/** รูปแบบการส่งรหัสผ่าน (ตารางพารามิเตอร์ระบุ `password_hash`, ตัวอย่าง PDF แสดง `password`) */
+/** รูปแบบการส่งรหัสผ่าน (PDF ฉบับ 27 ส.ค. 2569 ใช้ `password_hash = MD5(password)` ทั้งตารางและตัวอย่าง; คง `'password'` ไว้เผื่อบัญชี/เซิร์ฟเวอร์รุ่นเก่า) */
 export type WePayAuthMode = 'password_hash' | 'password';
 
 /** ชนิดของฟังก์ชัน `fetch` ที่รองรับการ inject (ค่าเริ่มต้นคือ `globalThis.fetch`) */
@@ -149,6 +154,14 @@ export interface RequestOptions {
   headers?: Record<string, string> | undefined;
 }
 
+/** ตัวเลือกสำหรับเรียก Endpoint สาธารณะของ wePAY ที่ไม่ต้องใช้ `username`/`password` */
+export interface WePayPublicRequestOptions extends RequestOptions {
+  /** Base URL ของ wePAY (ค่าเริ่มต้น: `'https://www.wepay.in.th'`) */
+  baseUrl?: string | undefined;
+  /** ฟังก์ชัน `fetch` แบบกำหนดเอง (ค่าเริ่มต้น: `globalThis.fetch`) */
+  fetch?: WePayFetch | undefined;
+}
+
 export interface RequiredRespUrl {
   /** Callback URL สำหรับรับผลการทำรายการจาก wePAY */
   respUrl: string;
@@ -243,15 +256,19 @@ export interface BasePaymentParams {
   destRef: string;
   /** จำนวนเงินที่ต้องการชำระ เช่น `10`, `158.55`, `'1054.50'` */
   payToAmount: number | string;
-  /** รหัสบริการที่ต้องการชำระ เช่น `'MEA'`, `'PEA'`, `'12CALL'`, `'TMN'` */
+  /** รหัสบริการที่ต้องการชำระ เช่น `'12CALL'`, `'TMN'`, `'FREEFIRE'`, `'TRMV'` */
   payToCompany: WePayCompanyCode;
+  /** Reference 2 ที่ต้องการชำระ (Optional) */
+  payToRef2?: string | undefined;
+  /** Reference 3 ที่ต้องการชำระ (Optional) */
+  payToRef3?: string | undefined;
+  /** ค่าส่วนลดที่คาดหวัง (`discount_validation` เช่น `16`) — หากส่วนลดเปลี่ยน wePAY จะปฏิเสธรายการ (Optional) */
+  discountValidation?: number | string | undefined;
 }
 
 export interface BillPayParams extends BasePaymentParams {
   type: 'billpay';
   payToRef1: string;
-  payToRef2?: string | undefined;
-  payToRef3?: string | undefined;
   payToBarcode1?: string | undefined;
   /** ตัวแปรเสริมสำหรับบริการที่ต้องส่ง `pay_to_ref4`-`pay_to_ref6` (หาก wePAY รองรับ) */
   extraRefs?: Partial<Record<'pay_to_ref4' | 'pay_to_ref5' | 'pay_to_ref6', string>> | undefined;
@@ -269,10 +286,19 @@ export interface CashCardParams extends BasePaymentParams {
   payToRef1?: string | undefined;
 }
 
+export interface GameTopupParams extends BasePaymentParams {
+  type: 'gtopup';
+  /** รหัสผู้เล่น/ข้อมูลอ้างอิงตามเงื่อนไขของเกม (ตรวจรูปแบบและเซิร์ฟเวอร์ได้จาก `getServiceCatalog()`) */
+  payToRef1: string;
+  /** ตัวแปรเสริมสำหรับบริการที่ต้องส่ง `pay_to_ref4`-`pay_to_ref6` (หาก wePAY รองรับ) */
+  extraRefs?: Partial<Record<'pay_to_ref4' | 'pay_to_ref5' | 'pay_to_ref6', string>> | undefined;
+}
+
 export type CreatePaymentParams<TRespUrl extends WePayRespUrlMode = RequiredRespUrl> =
   | (BillPayParams & TRespUrl)
   | (MobileTopupParams & TRespUrl)
-  | (CashCardParams & TRespUrl);
+  | (CashCardParams & TRespUrl)
+  | (GameTopupParams & TRespUrl);
 
 export interface RawCreatePaymentResponse {
   code: '00000';
@@ -424,4 +450,152 @@ export interface RawApiErrorResponse {
   code: string;
   desc?: string;
   [key: string]: unknown;
+}
+
+// --- Public Service Catalog (`comp_export.php?json`) ---
+
+export interface RawWePayCatalogDenomination {
+  price: number;
+  description: string | null;
+  [key: string]: unknown;
+}
+
+export interface RawWePayCatalogStockDenomination extends RawWePayCatalogDenomination {
+  product_availability: boolean;
+}
+
+export interface RawWePayCatalogMobileTopup {
+  company_id: string | number;
+  company_name: string;
+  fee: number;
+  minimum_amount: number;
+  maximum_amount: number;
+  refundable: boolean;
+  denomination: RawWePayCatalogDenomination[];
+  [key: string]: unknown;
+}
+
+export interface RawWePayCatalogCashCard {
+  company_id: string | number;
+  company_name: string;
+  fee: number;
+  denomination: RawWePayCatalogStockDenomination[];
+  [key: string]: unknown;
+}
+
+export interface WePayCatalogGameServer {
+  value: string;
+  name: string;
+}
+
+export interface RawWePayCatalogGameTopup {
+  company_id: string | number;
+  company_name: string;
+  fee: number;
+  denomination: RawWePayCatalogStockDenomination[];
+  gameservers: WePayCatalogGameServer[];
+  congestion: unknown[];
+  /** โดยทั่วไปเป็น object เช่น `{ ref1: '/^\\d{7,11}$/' }` แต่บางรายการใน API จริงส่งเป็นตัวเลข (เช่น `8`) */
+  refs_format: Record<string, string> | number | null;
+  [key: string]: unknown;
+}
+
+export interface WePayCatalogBillPayRef {
+  key: string;
+  name: string | null;
+}
+
+export interface RawWePayCatalogBillPay {
+  /** บางรายการใน `comp_export.php?json` ส่งเป็นตัวเลข (เช่น `123`) */
+  company_id: string | number;
+  company_name: string;
+  fee: number;
+  minimum_amount: number;
+  maximum_amount: number;
+  barcode_only: boolean;
+  refs: WePayCatalogBillPayRef[];
+  additional_info: string;
+  [key: string]: unknown;
+}
+
+export interface RawWePayCatalogResponse {
+  data: {
+    mtopup?: RawWePayCatalogMobileTopup[];
+    cashcard?: RawWePayCatalogCashCard[];
+    gtopup?: RawWePayCatalogGameTopup[];
+    billpay?: RawWePayCatalogBillPay[];
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+export interface WePayCatalogDenomination {
+  price: number;
+  description: string | null;
+}
+
+export interface WePayCatalogStockDenomination extends WePayCatalogDenomination {
+  /** สถานะความพร้อมจำหน่ายของรายการนั้น (`product_availability`) */
+  productAvailability: boolean;
+}
+
+export interface WePayCatalogMobileTopup {
+  companyId: string;
+  companyName: string;
+  fee: number;
+  minimumAmount: number;
+  maximumAmount: number;
+  refundable: boolean;
+  denominations: WePayCatalogDenomination[];
+  raw: RawWePayCatalogMobileTopup;
+}
+
+export interface WePayCatalogCashCard {
+  companyId: string;
+  companyName: string;
+  fee: number;
+  denominations: WePayCatalogStockDenomination[];
+  raw: RawWePayCatalogCashCard;
+}
+
+export interface WePayCatalogGameTopup {
+  companyId: string;
+  companyName: string;
+  fee: number;
+  denominations: WePayCatalogStockDenomination[];
+  gameServers: WePayCatalogGameServer[];
+  congestion: unknown[];
+  /** โดยทั่วไปเป็น object เช่น `{ ref1: '/^\\d{7,11}$/' }` แต่บางรายการส่งเป็นตัวเลข (เช่น `8`) */
+  refsFormat: Record<string, string> | number | null;
+  raw: RawWePayCatalogGameTopup;
+}
+
+export interface WePayCatalogBillPay {
+  companyId: string;
+  companyName: string;
+  fee: number;
+  minimumAmount: number;
+  maximumAmount: number;
+  barcodeOnly: boolean;
+  refs: WePayCatalogBillPayRef[];
+  additionalInfo: string;
+  raw: RawWePayCatalogBillPay;
+}
+
+export interface WePayCatalog {
+  mtopup: WePayCatalogMobileTopup[];
+  cashcard: WePayCatalogCashCard[];
+  gtopup: WePayCatalogGameTopup[];
+  billpay: WePayCatalogBillPay[];
+  raw: RawWePayCatalogResponse;
+}
+
+// --- Public Order Amount Inquiry (`Inquiry/RazerPayment.php`, `Inquiry/OneOnePayment.php`) ---
+
+export type WePayInquiryProvider = 'razer' | 'oneone';
+
+export interface WePayOrderInquiryResult<TData = Record<string, unknown>> {
+  provider: WePayInquiryProvider;
+  data: TData;
+  raw: Record<string, unknown>;
 }

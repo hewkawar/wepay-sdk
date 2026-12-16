@@ -4,13 +4,18 @@ import http from 'node:http';
 import { inspect } from 'node:util';
 import type { AddressInfo } from 'node:net';
 import {
+  WEPAY_MAX_REQUESTS_PER_SECOND,
   WePayApiError,
   WePayClient,
   WePayHttpError,
+  WePayInquiryError,
   WePayRefundError,
   WePayTimeoutError,
   WePayValidationError,
   createWePayClient,
+  getServiceCatalog,
+  inquireOneOnePayment,
+  inquireRazerPayment,
 } from '../src/index.js';
 
 interface RecordedRequest {
@@ -488,6 +493,238 @@ describe('WePayClient (over real local HTTP server)', () => {
     await assert.rejects(
       () => badJsonClient.getBalance({ signal: controller.signal }),
       /caller cancelled/,
+    );
+  });
+
+  it('supports gtopup (topupGame), optional payToRef2/payToRef3 on any type, and discountValidation', async () => {
+    await withMockServer(
+      (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          '{"bill_id":55,"code":"00000","transaction_id":2222222,"queue_id":12,"total_amount":84,"balance":1000}',
+        );
+      },
+      async (baseUrl, requests) => {
+        const client = createWePayClient({
+          username: 'test',
+          password: 'test',
+          baseUrl,
+          defaultRespUrl: 'https://example.com/cb',
+        });
+
+        await client.topupGame({
+          destRef: 'GAME1',
+          payToCompany: 'PTPLANET',
+          payToAmount: 100,
+          payToRef1: '123456789 AS',
+          payToRef2: 'EXTRA2',
+          discountValidation: 16,
+          extraRefs: { pay_to_ref4: 'R4' },
+        });
+        assert.deepEqual(JSON.parse(requests[0]?.body ?? '{}'), {
+          username: 'test',
+          password_hash: '098f6bcd4621d373cade4e832627b4f6',
+          resp_url: 'https://example.com/cb',
+          dest_ref: 'GAME1',
+          type: 'gtopup',
+          pay_to_amount: '100',
+          pay_to_company: 'PTPLANET',
+          pay_to_ref1: '123456789 AS',
+          pay_to_ref2: 'EXTRA2',
+          discount_validation: 16,
+          pay_to_ref4: 'R4',
+        });
+
+        await client.topupMobile({
+          destRef: 'MT2',
+          payToCompany: '12CALL',
+          payToAmount: 10,
+          payToRef1: '0812345678',
+          payToRef3: 'OPT3',
+          discountValidation: '3.5',
+        });
+        assert.deepEqual(JSON.parse(requests[1]?.body ?? '{}'), {
+          username: 'test',
+          password_hash: '098f6bcd4621d373cade4e832627b4f6',
+          resp_url: 'https://example.com/cb',
+          dest_ref: 'MT2',
+          type: 'mtopup',
+          pay_to_amount: '10',
+          pay_to_company: '12CALL',
+          pay_to_ref1: '0812345678',
+          pay_to_ref3: 'OPT3',
+          discount_validation: '3.5',
+        });
+
+        await assert.rejects(
+          () =>
+            client.topupGame({
+              destRef: 'GAMEBAD',
+              payToCompany: 'FREEFIRE',
+              payToAmount: 50,
+              payToRef1: '12345678',
+              discountValidation: -1,
+            }),
+          WePayValidationError,
+        );
+        await assert.rejects(
+          () =>
+            client.topupGame({
+              destRef: 'GAMEBAD2',
+              payToCompany: 'FREEFIRE',
+              payToAmount: 50,
+              payToRef1: '12345678',
+              discountValidation: 'abc',
+            }),
+          WePayValidationError,
+        );
+        assert.equal(requests.length, 2);
+      },
+    );
+  });
+
+  it('fetches public service catalog (comp_export.php?json) standalone and via client', async () => {
+    await withMockServer(
+      (req, res) => {
+        assert.equal(req.method, 'GET');
+        assert.equal(req.url, '/comp_export.php?json');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: {
+              mtopup: [
+                {
+                  company_id: '12CALL',
+                  company_name: 'AIS',
+                  fee: 0,
+                  minimum_amount: 10,
+                  maximum_amount: 1500,
+                  refundable: true,
+                  denomination: [{ price: 10, description: null }],
+                },
+              ],
+              cashcard: [
+                {
+                  company_id: 'TMN',
+                  company_name: 'TrueMoney',
+                  fee: 0,
+                  denomination: [{ price: 50, description: null, product_availability: false }],
+                },
+              ],
+              gtopup: [
+                {
+                  company_id: 'PTPLANET',
+                  company_name: 'Petit Planet',
+                  fee: 0,
+                  denomination: [{ price: 100, description: 'Pack', product_availability: true }],
+                  gameservers: [{ value: 'AS', name: 'Asia' }],
+                  congestion: [],
+                  refs_format: { ref1: '/^[1-9]{1}[0-9]{1,9} [A-Z]{2}$/' },
+                },
+                {
+                  company_id: 'KUROKOBSR',
+                  company_name: 'Kuroko',
+                  fee: 0,
+                  denomination: [],
+                  gameservers: [],
+                  congestion: [],
+                  refs_format: 8,
+                },
+              ],
+              billpay: [
+                {
+                  company_id: 123,
+                  company_name: '123 Service',
+                  fee: 10,
+                  minimum_amount: 1,
+                  maximum_amount: 50000,
+                  barcode_only: true,
+                  refs: [{ key: 'ref1', name: 'Code' }],
+                  additional_info: '',
+                },
+              ],
+            },
+          }),
+        );
+      },
+      async (baseUrl, requests) => {
+        const standalone = await getServiceCatalog({ baseUrl });
+        assert.equal(standalone.mtopup[0]?.refundable, true);
+        assert.equal(standalone.cashcard[0]?.denominations[0]?.productAvailability, false);
+        assert.equal(standalone.gtopup[0]?.gameServers[0]?.value, 'AS');
+        assert.deepEqual(standalone.gtopup[0]?.refsFormat, {
+          ref1: '/^[1-9]{1}[0-9]{1,9} [A-Z]{2}$/',
+        });
+        assert.equal(standalone.gtopup[1]?.refsFormat, 8);
+        assert.equal(standalone.billpay[0]?.companyId, '123');
+        assert.equal(standalone.billpay[0]?.barcodeOnly, true);
+
+        const client = new WePayClient({ username: 'u', password: 'p', baseUrl });
+        const viaClient = await client.getServiceCatalog();
+        assert.equal(viaClient.gtopup.length, 2);
+        assert.equal(requests.length, 2);
+      },
+    );
+  });
+
+  it('calls RazerPayment and OneOnePayment inquiry endpoints and throws WePayInquiryError on error', async () => {
+    await withMockServer(
+      (req, res) => {
+        const parsed = new URL(req.url, 'http://127.0.0.1');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (parsed.pathname === '/Inquiry/RazerPayment.php') {
+          if (parsed.searchParams.get('ref1') === 'RZ123') {
+            res.end(JSON.stringify({ amount: 300, currency: 'THB' }));
+          } else {
+            res.end(JSON.stringify({ error: true, message: 'Invalid Order Token' }));
+          }
+          return;
+        }
+        if (parsed.pathname === '/Inquiry/OneOnePayment.php') {
+          if (parsed.searchParams.get('ref1') === '01KY7PJ5WTK4P3BHNZ41WE9GYK') {
+            res.end(JSON.stringify({ success: true, amount: 150 }));
+          } else {
+            res.end(JSON.stringify({ success: false, error: true, message: 'Invalid Order Token' }));
+          }
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      },
+      async (baseUrl) => {
+        const razer = await inquireRazerPayment<{ amount: number; currency: string }>('RZ123', {
+          baseUrl,
+        });
+        assert.equal(razer.provider, 'razer');
+        assert.equal(razer.data.amount, 300);
+
+        const client = new WePayClient({ username: 'u', password: 'p', baseUrl });
+        const oneone = await client.inquireOneOnePayment<{ success: boolean; amount: number }>(
+          '01KY7PJ5WTK4P3BHNZ41WE9GYK',
+        );
+        assert.equal(oneone.provider, 'oneone');
+        assert.equal(oneone.data.amount, 150);
+
+        await assert.rejects(
+          () => client.inquireRazerPayment('BAD'),
+          (err: unknown) => {
+            assert.ok(err instanceof WePayInquiryError);
+            assert.equal(err.provider, 'razer');
+            assert.equal(err.errorMessage, 'Invalid Order Token');
+            return true;
+          },
+        );
+        await assert.rejects(
+          () => inquireOneOnePayment('BAD', { baseUrl }),
+          (err: unknown) => {
+            assert.ok(err instanceof WePayInquiryError);
+            assert.equal(err.provider, 'oneone');
+            return true;
+          },
+        );
+        await assert.rejects(() => inquireRazerPayment('   ', { baseUrl }), WePayValidationError);
+        assert.equal(WEPAY_MAX_REQUESTS_PER_SECOND, 4);
+      },
     );
   });
 });

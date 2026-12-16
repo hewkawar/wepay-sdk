@@ -8,6 +8,12 @@ import type {
 export const WEPAY_DEFAULT_BASE_URL = 'https://www.wepay.in.th';
 export const WEPAY_JSON_PATH = '/client_api.json.php';
 export const WEPAY_REFUND_PATH = '/mtopup_refund_api.php';
+export const WEPAY_CATALOG_PATH = '/comp_export.php';
+export const WEPAY_CATALOG_JSON_PATH = '/comp_export.php?json';
+export const WEPAY_RAZER_INQUIRY_PATH = '/Inquiry/RazerPayment.php';
+export const WEPAY_ONEONE_INQUIRY_PATH = '/Inquiry/OneOnePayment.php';
+/** อัตราการส่งคำขอสูงสุดที่ wePAY รองรับ (4 requests ต่อวินาที) */
+export const WEPAY_MAX_REQUESTS_PER_SECOND = 4;
 export const WEPAY_DEFAULT_TIMEOUT_MS = 30_000;
 export const WEPAY_DEFAULT_CASHCARD_REF1 = '0000000000';
 export const WEPAY_DEST_REF_REGEX = /^[a-zA-Z0-9]{1,20}$/;

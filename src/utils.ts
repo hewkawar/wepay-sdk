@@ -149,3 +149,22 @@ export function formatPaymentAmount(amount: number | string, field = 'payToAmoun
   }
   return trimmed;
 }
+
+/** ตรวจสอบค่า `discount_validation` (ต้องเป็นตัวเลขที่ไม่ติดลบ เช่น `16`, `3.5`, `'16'`) */
+export function formatDiscountValidation(
+  value: number | string,
+  field = 'discountValidation',
+): number | string {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0) {
+      throw new WePayValidationError('discountValidation must be a non-negative finite number', field);
+    }
+    return value;
+  }
+
+  const trimmed = value.trim();
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    throw new WePayValidationError('discountValidation must be a non-negative decimal string', field);
+  }
+  return trimmed;
+}

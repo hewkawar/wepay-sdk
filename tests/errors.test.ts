@@ -1,13 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  WEPAY_MAX_REQUESTS_PER_SECOND,
   WEPAY_REFUND_ERROR_CODES,
   WEPAY_STATUS_CODES,
   WePayApiError,
   WePayError,
+  WePayInquiryError,
   WePayRefundError,
   isWePayApiError,
   isWePayError,
+  isWePayInquiryError,
   isWePayRefundError,
 } from '../src/index.js';
 
@@ -60,8 +63,17 @@ describe('constants and errors', () => {
     assert.equal(dup.isDuplicate, true);
 
     const rateLimited = new WePayApiError({ code: '10003' });
+    assert.equal(rateLimited.isRateLimited, true);
     assert.equal(rateLimited.isRetryable, true);
     assert.equal(rateLimited.category, 'internal');
+    assert.equal(pending.isRateLimited, false);
+    assert.equal(WEPAY_MAX_REQUESTS_PER_SECOND, 4);
+
+    const inquiryErr = new WePayInquiryError('razer', { error: true, message: 'Bad token' });
+    assert.equal(isWePayInquiryError(inquiryErr), true);
+    assert.equal(isWePayError(inquiryErr), true);
+    assert.equal(inquiryErr.provider, 'razer');
+    assert.equal(inquiryErr.errorMessage, 'Bad token');
 
     const notFound = new WePayApiError({ code: '30001', desc: 'Company Not Found' });
     assert.equal(notFound.desc, 'Company Not Found');

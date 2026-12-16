@@ -1,14 +1,16 @@
 {
   "name": "wepay-sdk",
   "version": "0.1.0",
-  "description": "TypeScript-first, zero-dependency Node.js SDK for the wePAY Thailand API (billpay, mtopup, cashcard, callbacks, refunds).",
+  "description": "TypeScript-first, zero-dependency Node.js SDK for the wePAY Thailand API (mtopup, cashcard, gtopup, billpay, catalog, callbacks, refunds).",
   "keywords": [
     "wepay",
     "wepay-thailand",
     "payment",
     "billpay",
     "mtopup",
+    "gtopup",
     "topup",
+    "game-topup",
     "cashcard",
     "thailand",
     "sdk",

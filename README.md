@@ -2,7 +2,7 @@
 
 ไลบรารี Node.js สำหรับเชื่อมต่อ **wePAY API (ประเทศไทย)** รองรับ **TypeScript เต็มรูปแบบ**, **Zero runtime dependencies** (ใช้ `fetch` และ `node:crypto` ที่มีมากับ Node.js) และรองรับทั้ง **ESM (`import`)** และ **CommonJS (`require`)**
 
-อ้างอิงข้อกำหนดจากเอกสาร `wePAY API Document` (`wePAY - Overview_Coding_PHP.pdf`, ปรับปรุงล่าสุด 1 ก.ค. 2568)
+อ้างอิงข้อกำหนดจากเอกสาร `wePAY API Document` (`wePAY - Overview_Coding_PHP -1-.pdf`, ปรับปรุงล่าสุด 27 ส.ค. 2569) ร่วมกับเอกสารเสริม `Service Code Links ใช้ประกอบคู่มือ API.txt`
 
 > **หมายเหตุสำคัญ:** ไลบรารีนี้ผ่านการทดสอบกับเซิร์ฟเวอร์ HTTP จำลองในเครื่องตามสเปก PDF แล้ว แต่ **ยังไม่ได้ทดสอบกับเซิร์ฟเวอร์จริงของ wePAY** กรุณาทดสอบกับบัญชีจริง/IP Whitelist ของคุณก่อนนำขึ้นใช้งานจริง (ดูหัวข้อ [การตั้งค่า `authMode` ตามจุดที่เอกสารต้นฉบับขัดกัน](#การตั้งค่า-authmode))
 
@@ -15,12 +15,14 @@
 - **ครบทุก Endpoint และ Callback:**
   - `getBalance()` (หัวข้อ 1: `balance_inquiry`)
   - `getPayeeInfo()` (หัวข้อ 2: `payee_info`)
-  - `createPayment()` / `payBill()` / `topupMobile()` / `buyCashCard()` (หัวข้อ 3)
+  - `createPayment()` / `topupMobile()` / `buyCashCard()` / `topupGame()` / `payBill()` (หัวข้อ 3, รองรับ `discountValidation` และ `payToRef2`/`payToRef3`)
+  - `getServiceCatalog()` (`GET /comp_export.php?json`: รายชื่อบริการ, ราคา, `gameServers`, `refsFormat`, `productAvailability`, เรียกแบบ standalone ได้โดยไม่ต้องใช้ credential)
+  - `inquireRazerPayment()` / `inquireOneOnePayment()` (`GET /Inquiry/RazerPayment.php` และ `/Inquiry/OneOnePayment.php`)
   - `parsePaymentCallback()` / `handlePaymentCallback()` (หัวข้อ 4)
   - `requestRefund()` (หัวข้อ 5: `mtopup_refund_api.php`)
   - `parseRefundCallback()` / `handleRefundCallback()` (หัวข้อ 6)
   - `getPaymentOutput()` / `verifyPaymentCallback()` (หัวข้อ 7: `get_output`)
-- **รหัสข้อผิดพลาดครบถ้วน:** รวม `WEPAY_STATUS_CODES` ครบ **27 รหัส** และ `WEPAY_REFUND_ERROR_CODES` ครบ **16 รหัส** พร้อมคำอธิบายภาษาไทย/อังกฤษ และ flag อย่าง `isPending`, `isDuplicate`, `isRetryable`
+- **รหัสข้อผิดพลาดครบถ้วน:** รวม `WEPAY_STATUS_CODES` ครบ **27 รหัส**, `WEPAY_REFUND_ERROR_CODES` ครบ **16 รหัส**, `WePayInquiryError`, ค่าคงที่ `WEPAY_MAX_REQUESTS_PER_SECOND` (`4` req/s) และ flag อย่าง `isPending`, `isDuplicate`, `isRateLimited`, `isRetryable`
 - **ป้องกันการรั่วไหลของรหัสผ่าน:** เก็บ credential ใน private field (`#`) และซ่อนค่าใน `util.inspect()`, `JSON.stringify()` และ `toString()`
 
 ## การติดตั้งและการใช้งานในโปรเจกต์
@@ -84,7 +86,26 @@ const card = await wepay.buyCashCard({
   payToAmount: 150,
 });
 
-// ชำระใบแจ้งหนี้
+// เติมเงินเกมออนไลน์ (gtopup) พร้อมตรวจส่วนลด discountValidation (optional)
+const game = await wepay.topupGame({
+  destRef: generateDestRef('GM'),
+  payToCompany: 'FREEFIRE',
+  payToAmount: 90,
+  payToRef1: '123456789',
+  discountValidation: 16, // หากส่วนลดเปลี่ยน wePAY จะปฏิเสธรายการ
+});
+console.log('Queued game transactionId:', game.transactionId);
+
+// ดึงแค็ตตาล็อกบริการ ราคา เซิร์ฟเวอร์เกม และสถานะสินค้า (เรียกได้ทั้งผ่าน client หรือฟังก์ชัน standalone getServiceCatalog())
+const catalog = await wepay.getServiceCatalog();
+console.log(catalog.gtopup.length, catalog.gtopup[0]?.denominations[0]?.productAvailability);
+
+// เช็คยอดเงิน RazerPayment / OneOnePayment (เรียกแบบ standalone ได้เช่นกัน)
+const razer = await wepay.inquireRazerPayment('ORDER_ID');
+const oneone = await wepay.inquireOneOnePayment('ORDER_TOKEN');
+console.log(razer.data, oneone.data);
+
+// ชำระใบแจ้งหนี้ (ยังคงรองรับแม้ตารางพารามิเตอร์ PDF 27 ส.ค. 2569 จะตัดออกจากรายการ type หลัก แต่ตัวอย่างหน้า 7 และ comp_export.php?json ยังมีอยู่)
 const bill = await wepay.payBill({
   destRef: generateDestRef('BL'),
   payToCompany: 'TRMV',
@@ -191,7 +212,7 @@ try {
 
 ## การตั้งค่า `authMode`
 
-ในเอกสาร PDF ต้นฉบับ **ตารางพารามิเตอร์** ระบุให้ส่ง `password_hash = MD5(password)` (บางหน้าพิมพ์ตัวใหญ่เป็น `Username` / `Password_hash`) แต่ **ตัวอย่าง HTTP** ทุกหัวข้อกลับพิมพ์ `"password":"test"`
+ในเอกสาร PDF ฉบับปรับปรุง **27 ส.ค. 2569** ทั้งตารางพารามิเตอร์และตัวอย่าง Request ทุกจุดปรับมาใช้ `username` และ `password_hash = MD5(password)` ตัวพิมพ์เล็กตรงกันทั้งหมดแล้ว (ยังคงตัวเลือก `authMode: 'password'` ไว้เผื่อระบบรุ่นเก่าที่ยังต้องการส่งรหัสผ่านตรง)
 
 ไลบรารีตั้งค่าเริ่มต้นตามตารางพารามิเตอร์ (`username` + `password_hash` แบบ MD5) และรองรับการปรับแต่งหากเซิร์ฟเวอร์จริงต่างออกไป:
 
@@ -202,7 +223,12 @@ try {
 | `passwordField` | ตาม `authMode` | เปลี่ยนชื่อคีย์รหัสผ่าน (เช่น `'Password_hash'` หรือ `'password'`) |
 | `hashPassword` | ตาม `authMode` | บังคับเปิด/ปิดการแฮช MD5 (เช่น ส่งคีย์ `password` แต่ค่าเป็น MD5) |
 | `payeeInfoAsBoolean` | `false` | ส่ง `payee_info` เป็น `'true'` (ตามตัวอย่าง PDF หน้า 6) หรือ `true` (boolean) |
-| `validateInputs` | `true` | ตรวจ `destRef`, `respUrl`, `payToAmount` ก่อนยิง HTTP |
+| `validateInputs` | `true` | ตรวจ `destRef`, `respUrl`, `payToAmount` และ `discountValidation` ก่อนยิง HTTP |
+
+## ขีดจำกัดอัตราการเรียก (Rate Limit) และหมายเหตุเสริม
+
+- **Rate Limit:** ระบบ wePAY รองรับสูงสุดไม่เกิน **4 requests ต่อวินาที** (`WEPAY_MAX_REQUESTS_PER_SECOND`) หากเกินจะได้รับรหัส `10003` (`error.isRateLimited === true`) ควรจำกัดอัตราฝั่งแอปหรือคิวของคุณเอง
+- **RazerPayment / OneOnePayment Inquiry:** เอกสารเสริมไม่ได้ระบุโครงสร้างฟิลด์กรณีสำเร็จ จึงคืนค่าในรูป `result.data` (รองรับ generic `TData`) และโยน `WePayInquiryError` เมื่อเซิร์ฟเวอร์ตอบกลับ `error: true` หรือ `success: false`
 
 ## คำสั่งพัฒนาและทดสอบ
 

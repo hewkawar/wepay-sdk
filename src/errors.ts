@@ -53,6 +53,11 @@ export class WePayApiError extends WePayError {
     return this.code === '30016';
   }
 
+  /** `true` เมื่อเป็นรหัส `10003` (Too Many Requests — เกิน 4 requests/วินาที) */
+  get isRateLimited(): boolean {
+    return this.code === '10003';
+  }
+
   /** `true` เมื่อเป็นข้อผิดพลาดชั่วคราวที่อาจลองใหม่ได้ (`10001`, `10003`) */
   get isRetryable(): boolean {
     return this.code === '10001' || this.code === '10003';
@@ -131,6 +136,24 @@ export class WePayParseError extends WePayError {
   }
 }
 
+/** ข้อผิดพลาดเมื่อ Endpoint ตรวจสอบยอดคำสั่งซื้อ (`RazerPayment.php` / `OneOnePayment.php`) ตอบกลับ error */
+export class WePayInquiryError extends WePayError {
+  readonly provider: 'razer' | 'oneone';
+  readonly errorMessage: string;
+  readonly raw: Record<string, unknown>;
+
+  constructor(provider: 'razer' | 'oneone', raw: Record<string, unknown>) {
+    const errorMessage =
+      typeof raw['message'] === 'string' && raw['message'].trim()
+        ? raw['message'].trim()
+        : 'Order inquiry failed';
+    super(`wePAY ${provider} inquiry error: ${errorMessage}`);
+    this.provider = provider;
+    this.errorMessage = errorMessage;
+    this.raw = raw;
+  }
+}
+
 export function isWePayError(error: unknown): error is WePayError {
   return error instanceof WePayError;
 }
@@ -141,4 +164,8 @@ export function isWePayApiError(error: unknown): error is WePayApiError {
 
 export function isWePayRefundError(error: unknown): error is WePayRefundError {
   return error instanceof WePayRefundError;
+}
+
+export function isWePayInquiryError(error: unknown): error is WePayInquiryError {
+  return error instanceof WePayInquiryError;
 }

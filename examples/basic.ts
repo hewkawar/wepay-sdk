@@ -64,6 +64,20 @@ async function main(): Promise<void> {
   });
   console.log('Queued cashcard transactionId:', card.transactionId);
 
+  // 3d. เติมเงินเกมออนไลน์ (type: 'gtopup') พร้อมตรวจส่วนลดด้วย discountValidation (optional)
+  const game = await wepay.topupGame({
+    destRef: generateDestRef('GM'),
+    payToCompany: 'FREEFIRE',
+    payToAmount: 90,
+    payToRef1: '123456789',
+    discountValidation: 16,
+  });
+  console.log('Queued game topup transactionId:', game.transactionId);
+
+  // ดึงแค็ตตาล็อกบริการ ราคา เซิร์ฟเวอร์เกม และสถานะ product_availability (ไม่ต้องใช้รหัสผ่าน)
+  const catalog = await wepay.getServiceCatalog();
+  console.log('Games:', catalog.gtopup.length, 'Cashcards:', catalog.cashcard.length);
+
   // 7. ขอผลย้อนหลังกรณีไม่ได้รับ Callback (หัวข้อ 7)
   try {
     const history = await wepay.getPaymentOutput(topup.transactionId);

@@ -2,24 +2,28 @@ import { inspect } from 'node:util';
 import {
   WEPAY_DEFAULT_BASE_URL,
   WEPAY_DEFAULT_CASHCARD_REF1,
-  WEPAY_DEFAULT_TIMEOUT_MS,
   WEPAY_JSON_PATH,
   WEPAY_REFUND_PATH,
 } from './constants.js';
 import {
   WePayApiError,
-  WePayHttpError,
   WePayParseError,
   WePayRefundError,
-  WePayTimeoutError,
   WePayValidationError,
 } from './errors.js';
+import { isRecord, resolveFetch, resolveTimeoutMs, sendHttpRequest } from './http.js';
+import {
+  getServiceCatalog as fetchServiceCatalog,
+  inquireOneOnePayment as fetchOneOnePayment,
+  inquireRazerPayment as fetchRazerPayment,
+} from './public.js';
 import type {
   BalanceInquiryResult,
   BillPayParams,
   CashCardParams,
   CreatePaymentParams,
   CreatePaymentResult,
+  GameTopupParams,
   GetPaymentOutputResult,
   MobileTopupParams,
   OptionalRespUrl,
@@ -38,12 +42,16 @@ import type {
   RequestRefundResult,
   RequiredRespUrl,
   VerifyPaymentCallbackResult,
+  WePayCatalog,
   WePayClientOptions,
   WePayFetch,
+  WePayOrderInquiryResult,
+  WePayPublicRequestOptions,
   WePayRespUrlMode,
 } from './types.js';
 import {
   assertHttpUrl,
+  formatDiscountValidation,
   formatPaymentAmount,
   hashPasswordMd5,
   isValidDestRef,
@@ -59,18 +67,18 @@ function mapRefSpec(raw: RawPayeeRefSpec | undefined): PayeeRefSpec {
   };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /**
- * Client หลักสำหรับเชื่อมต่อ wePAY API (`client_api.json.php` และ `mtopup_refund_api.php`)
+ * Client หลักสำหรับเชื่อมต่อ wePAY API (`client_api.json.php`, `mtopup_refund_api.php`,
+ * และ Endpoint สาธารณะ `comp_export.php?json` / `Inquiry/*`)
+ *
+ * หมายเหตุ: ระบบ wePAY รองรับคำขอสูงสุดไม่เกิน 4 requests ต่อวินาที (`WEPAY_MAX_REQUESTS_PER_SECOND`)
  */
 class WePayClientImpl<TRespUrl extends WePayRespUrlMode = RequiredRespUrl> {
   readonly #username: string;
   readonly #secretValue: string;
   readonly #usernameField: string;
   readonly #passwordField: string;
+  readonly #baseUrl: string;
   readonly #jsonEndpoint: string;
   readonly #refundEndpoint: string;
   readonly #defaultRespUrl: string | undefined;
@@ -117,10 +125,12 @@ class WePayClientImpl<TRespUrl extends WePayRespUrlMode = RequiredRespUrl> {
     }
 
     const baseUrl = (options.baseUrl ?? WEPAY_DEFAULT_BASE_URL).replace(/\/+$/, '');
+    this.#baseUrl = baseUrl;
     this.#jsonEndpoint = options.jsonEndpoint ?? `${baseUrl}${WEPAY_JSON_PATH}`;
     this.#refundEndpoint = options.refundEndpoint ?? `${baseUrl}${WEPAY_REFUND_PATH}`;
 
     if (this.#validateInputs) {
+      assertHttpUrl(this.#baseUrl, 'baseUrl');
       assertHttpUrl(this.#jsonEndpoint, 'jsonEndpoint');
       assertHttpUrl(this.#refundEndpoint, 'refundEndpoint');
       if (options.defaultRespUrl !== undefined) {
@@ -128,18 +138,8 @@ class WePayClientImpl<TRespUrl extends WePayRespUrlMode = RequiredRespUrl> {
       }
     }
 
-    const timeoutMs = options.timeoutMs ?? WEPAY_DEFAULT_TIMEOUT_MS;
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-      throw new WePayValidationError('timeoutMs must be a positive number', 'timeoutMs');
-    }
-
-    const fetchImpl = options.fetch ?? globalThis.fetch;
-    if (typeof fetchImpl !== 'function') {
-      throw new WePayValidationError(
-        'global fetch is unavailable; use Node.js 18+ or pass options.fetch',
-        'fetch',
-      );
-    }
+    const timeoutMs = resolveTimeoutMs(options.timeoutMs);
+    const fetchImpl = resolveFetch(options.fetch);
 
     this.#defaultRespUrl = options.defaultRespUrl;
     this.#timeoutMs = timeoutMs;
@@ -225,7 +225,7 @@ class WePayClientImpl<TRespUrl extends WePayRespUrlMode = RequiredRespUrl> {
   }
 
   /**
-   * หัวข้อ 3: ส่งคำขอชำระเงิน / เติมเงินมือถือ / ซื้อบัตรเงินสด
+   * หัวข้อ 3: ส่งคำขอชำระเงิน / เติมเงินมือถือ / ซื้อบัตรเงินสด / เติมเงินเกมออนไลน์
    *
    * หมายเหตุ: การได้ `code: '00000'` หมายถึง wePAY รับรายการเข้าคิวแล้วเท่านั้น
    * ผลสำเร็จจริงจะส่งกลับมาทาง Callback URL (`respUrl`) ใน 1-5 นาที
@@ -267,21 +267,26 @@ class WePayClientImpl<TRespUrl extends WePayRespUrlMode = RequiredRespUrl> {
       pay_to_ref1: ref1,
     };
 
-    if (params.type === 'billpay') {
-      if (params.payToRef2 !== undefined) {
-        payload['pay_to_ref2'] = params.payToRef2;
-      }
-      if (params.payToRef3 !== undefined) {
-        payload['pay_to_ref3'] = params.payToRef3;
-      }
-      if (params.payToBarcode1 !== undefined) {
-        payload['pay_to_barcode1'] = params.payToBarcode1;
-      }
-      if (params.extraRefs) {
-        for (const [key, value] of Object.entries(params.extraRefs)) {
-          if (value !== undefined) {
-            payload[key] = value;
-          }
+    if (params.payToRef2 !== undefined) {
+      payload['pay_to_ref2'] = params.payToRef2;
+    }
+    if (params.payToRef3 !== undefined) {
+      payload['pay_to_ref3'] = params.payToRef3;
+    }
+    if (params.discountValidation !== undefined) {
+      payload['discount_validation'] = this.#validateInputs
+        ? formatDiscountValidation(params.discountValidation)
+        : params.discountValidation;
+    }
+
+    if (params.type === 'billpay' && params.payToBarcode1 !== undefined) {
+      payload['pay_to_barcode1'] = params.payToBarcode1;
+    }
+
+    if ((params.type === 'billpay' || params.type === 'gtopup') && params.extraRefs) {
+      for (const [key, value] of Object.entries(params.extraRefs)) {
+        if (value !== undefined) {
+          payload[key] = value;
         }
       }
     }
@@ -330,6 +335,17 @@ class WePayClientImpl<TRespUrl extends WePayRespUrlMode = RequiredRespUrl> {
   ): Promise<CreatePaymentResult> {
     return this.createPayment(
       { ...params, type: 'cashcard' } as CreatePaymentParams<TRespUrl>,
+      options,
+    );
+  }
+
+  /** ตัวช่วยสำหรับเติมเงินเกมออนไลน์ (`type: 'gtopup'`) */
+  topupGame(
+    params: Omit<GameTopupParams, 'type'> & TRespUrl,
+    options?: RequestOptions,
+  ): Promise<CreatePaymentResult> {
+    return this.createPayment(
+      { ...params, type: 'gtopup' } as CreatePaymentParams<TRespUrl>,
       options,
     );
   }
@@ -446,6 +462,48 @@ class WePayClientImpl<TRespUrl extends WePayRespUrlMode = RequiredRespUrl> {
     return { verified: true, remote, rawOutput };
   }
 
+  /** ดึงรายชื่อบริการ ราคา รายการเซิร์ฟเวอร์เกม และสถานะ `product_availability` จาก `comp_export.php?json` */
+  getServiceCatalog(options?: RequestOptions): Promise<WePayCatalog> {
+    return fetchServiceCatalog(this.#buildPublicOptions(options));
+  }
+
+  /** ตรวจสอบยอดเงินคำสั่งซื้อ RazerPayment (`Inquiry/RazerPayment.php?ref1=<orderId>`) */
+  inquireRazerPayment<TData = Record<string, unknown>>(
+    orderId: string,
+    options?: RequestOptions,
+  ): Promise<WePayOrderInquiryResult<TData>> {
+    return fetchRazerPayment<TData>(orderId, this.#buildPublicOptions(options));
+  }
+
+  /** ตรวจสอบยอดเงินคำสั่งซื้อ OneOnePayment (`Inquiry/OneOnePayment.php?ref1=<orderToken>`) */
+  inquireOneOnePayment<TData = Record<string, unknown>>(
+    orderToken: string,
+    options?: RequestOptions,
+  ): Promise<WePayOrderInquiryResult<TData>> {
+    return fetchOneOnePayment<TData>(orderToken, this.#buildPublicOptions(options));
+  }
+
+  #buildPublicOptions(options?: RequestOptions): WePayPublicRequestOptions {
+    const merged = new Headers(this.#headers);
+    if (options?.headers) {
+      for (const [key, value] of Object.entries(options.headers)) {
+        merged.set(key, value);
+      }
+    }
+    const headers: Record<string, string> = {};
+    merged.forEach((value, key) => {
+      headers[key] = value;
+    });
+
+    return {
+      baseUrl: this.#baseUrl,
+      fetch: this.#fetchImpl,
+      timeoutMs: options?.timeoutMs ?? this.#timeoutMs,
+      signal: options?.signal,
+      headers,
+    };
+  }
+
   #resolveRespUrl(respUrl: string | undefined): string {
     const resolved = respUrl ?? this.#defaultRespUrl;
     if (!resolved) {
@@ -494,66 +552,23 @@ class WePayClientImpl<TRespUrl extends WePayRespUrlMode = RequiredRespUrl> {
     return parsed as TResponse;
   }
 
-  async #sendRequest(
+  #sendRequest(
     endpoint: string,
     contentType: string,
     body: string,
     options?: RequestOptions,
   ): Promise<string> {
-    const externalSignal = options?.signal;
-    if (externalSignal?.aborted) {
-      externalSignal.throwIfAborted();
-    }
-
-    const timeoutMs = options?.timeoutMs ?? this.#timeoutMs;
-    const controller = new AbortController();
-    let timedOut = false;
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-
-    const onExternalAbort = (): void => {
-      controller.abort(externalSignal?.reason);
-    };
-
-    if (externalSignal) {
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-
-    const headers = new Headers(this.#headers);
-    if (options?.headers) {
-      for (const [key, value] of Object.entries(options.headers)) {
-        headers.set(key, value);
-      }
-    }
-    headers.set('Content-Type', contentType);
-
-    try {
-      const response = await this.#fetchImpl(endpoint, {
-        method: 'POST',
-        headers,
-        body,
-        signal: controller.signal,
-      });
-
-      const responseText = await response.text();
-      if (!response.ok) {
-        throw new WePayHttpError(response.status, response.statusText, responseText);
-      }
-      return responseText;
-    } catch (error) {
-      if (timedOut) {
-        throw new WePayTimeoutError(timeoutMs, endpoint, { cause: error });
-      }
-      throw error;
-    } finally {
-      clearTimeout(timer);
-      if (externalSignal) {
-        externalSignal.removeEventListener('abort', onExternalAbort);
-      }
-    }
+    return sendHttpRequest({
+      url: endpoint,
+      method: 'POST',
+      fetchImpl: this.#fetchImpl,
+      timeoutMs: options?.timeoutMs ?? this.#timeoutMs,
+      signal: options?.signal,
+      baseHeaders: this.#headers,
+      headers: options?.headers,
+      contentType,
+      body,
+    });
   }
 }
 

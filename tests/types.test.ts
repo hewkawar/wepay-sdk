@@ -3,8 +3,12 @@ import assert from 'node:assert/strict';
 import {
   WePayClient,
   createWePayClient,
+  getServiceCatalog,
+  inquireOneOnePayment,
+  inquireRazerPayment,
   parsePaymentCallback,
   type PaymentCallbackPayload,
+  type WePayServiceType,
 } from '../src/index.js';
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -49,6 +53,28 @@ function _typeAssertions(): void {
     payToCompany: 'TMVH',
     transactionId: '123',
   });
+  void withDefault.topupGame({
+    destRef: 'G1',
+    payToAmount: 100,
+    payToCompany: 'FREEFIRE',
+    payToRef1: '12345678',
+    payToRef2: 'S1',
+    discountValidation: 16,
+  });
+  void withoutDefault.topupGame(
+    // @ts-expect-error respUrl must be provided for topupGame when defaultRespUrl is not configured
+    {
+      destRef: 'G2',
+      payToAmount: 100,
+      payToCompany: 'FREEFIRE',
+      payToRef1: '12345678',
+    },
+  );
+  const serviceType: WePayServiceType = 'gtopup';
+  void serviceType;
+  void getServiceCatalog();
+  void inquireRazerPayment<{ amount: number }>('ORDER1');
+  void inquireOneOnePayment('TOKEN1');
 
   // Cannot pass both password and passwordHash
   new WePayClient(
