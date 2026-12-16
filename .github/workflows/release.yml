@@ -1,0 +1,112 @@
+name: Release to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional npm dist-tag override (defaults to latest, or prerelease tag)
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: Run npm publish with --dry-run (no upload)
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-npm-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Build, verify, and publish
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Verify release tag matches package.json
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          pkg_version="$(node -p "require('./package.json').version")"
+          expected_version="${RELEASE_TAG#v}"
+          if [ "${pkg_version}" != "${expected_version}" ]; then
+            echo "::error::Release tag '${RELEASE_TAG}' (expected version '${expected_version}') does not match package.json version '${pkg_version}'."
+            exit 1
+          fi
+          echo "Release tag matches package.json version: ${pkg_version}"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Run tests
+        run: npm test
+
+      - name: Verify package exports
+        run: npm run test:exports
+
+      - name: Publish to npm
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+          DIST_TAG_INPUT: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          pkg_name="$(node -p "require('./package.json').name")"
+          pkg_version="$(node -p "require('./package.json').version")"
+
+          if [ -n "${DIST_TAG_INPUT:-}" ]; then
+            dist_tag="${DIST_TAG_INPUT}"
+          elif [ "${IS_PRERELEASE:-}" = "true" ] || [[ "${pkg_version}" == *-* ]]; then
+            if [[ "${pkg_version}" =~ -([A-Za-z][0-9A-Za-z-]*) ]]; then
+              dist_tag="${BASH_REMATCH[1]}"
+            else
+              dist_tag="next"
+            fi
+          else
+            dist_tag="latest"
+          fi
+
+          # Checks from prepublishOnly already ran as separate steps above.
+          args=(publish --ignore-scripts --tag "${dist_tag}")
+          if [ "${DRY_RUN:-}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+
+          # Use granular NPM_TOKEN when configured (e.g. first publish);
+          # otherwise npm 11+ authenticates via OIDC Trusted Publishing.
+          # Provenance is left at default so npm skips it on private repos.
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            umask 077
+            printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' >> "$HOME/.npmrc"
+          fi
+
+          echo "Publishing ${pkg_name}@${pkg_version} with dist-tag '${dist_tag}'..."
+          npm "${args[@]}"
