@@ -1,0 +1,57 @@
+{
+  "name": "wepay-sdk",
+  "version": "0.1.0",
+  "description": "TypeScript-first, zero-dependency Node.js SDK for the wePAY Thailand API (billpay, mtopup, cashcard, callbacks, refunds).",
+  "keywords": [
+    "wepay",
+    "wepay-thailand",
+    "payment",
+    "billpay",
+    "mtopup",
+    "topup",
+    "cashcard",
+    "thailand",
+    "sdk",
+    "typescript"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=18.17.0"
+  },
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "clean": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('.test-dist', { recursive: true, force: true }); })\"",
+    "build:esm": "tsc -p tsconfig.esm.json",
+    "build:cjs": "tsc -p tsconfig.cjs.json",
+    "build": "npm run clean && npm run build:esm && npm run build:cjs && node scripts/write-pkg-markers.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node -e \"import('node:fs').then(fs => fs.rmSync('.test-dist', { recursive: true, force: true }))\" && tsc -p tsconfig.test.json && node --test .test-dist/tests/*.test.js",
+    "test:exports": "node --input-type=module -e \"import { WePayClient, parsePaymentCallback, WEPAY_STATUS_CODES } from './dist/esm/index.js'; if (typeof WePayClient !== 'function' || typeof parsePaymentCallback !== 'function' || !WEPAY_STATUS_CODES['00000']) process.exit(1); console.log('ESM import OK');\" && node --input-type=commonjs -e \"const { WePayClient, parsePaymentCallback, WEPAY_STATUS_CODES } = require('./dist/cjs/index.js'); if (typeof WePayClient !== 'function' || typeof parsePaymentCallback !== 'function' || !WEPAY_STATUS_CODES['00000']) process.exit(1); console.log('CJS require OK');\"",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test && npm run test:exports"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}
