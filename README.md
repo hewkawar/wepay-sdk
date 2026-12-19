@@ -27,18 +27,8 @@
 
 ## การติดตั้งและการใช้งานในโปรเจกต์
 
-คัดลอกโฟลเดอร์ `wepay-sdk` ไปไว้ในโปรเจกต์ของคุณแล้วติดตั้งแบบ local package (หรือเปลี่ยนชื่อใน `package.json` เช่น `@your-org/wepay` ก่อน publish):
-
 ```bash
-cd wepay-sdk
-npm install
-npm run build
-```
-
-จากนั้นในโปรเจกต์หลัก:
-
-```bash
-npm install ../path/to/wepay-sdk
+npm install wepay-sdk
 ```
 
 ## ตัวอย่างการใช้งานเริ่มต้น
@@ -187,7 +177,7 @@ app.post('/webhooks/wepay/refund', async (req, res) => {
 });
 ```
 
-ดูตัวอย่างเพิ่มเติมที่ใช้ `node:http` ล้วนได้ที่ `examples/basic.ts` และ `examples/webhook-node-http.ts`
+ดูตัวอย่างเพิ่มเติมที่ใช้ `node:http` ล้วนได้ที่ [`examples/basic.ts`](https://github.com/hewkawar/wepay-sdk/blob/main/examples/basic.ts) และ [`examples/webhook-node-http.ts`](https://github.com/hewkawar/wepay-sdk/blob/main/examples/webhook-node-http.ts)
 
 ## การดึงเงินคืน (เติมเงินมือถือผิดพลาด)
 
